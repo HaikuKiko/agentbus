@@ -92,21 +92,52 @@ func TestAgentTestNamesTheRecordsStates(t *testing.T) {
 		}
 	}
 
-	// A seed turn that did not end well is the one check written with !=. The
-	// others wait for one state by name, which must be one the API still says.
+	// Every place the script reads a turn's state, by .get("state") or by
+	// ["state"], and the forms of check this test can read: == or != with one
+	// quoted name, and in or not in ENDED or LIVE. A check written another way
+	// fails here instead of going unread. A seed turn that did not end well is
+	// the one check written with !=. The others wait for one state by name,
+	// which must be one the API still says.
+	readRe := regexp.MustCompile(`\.get\(\s*["']state["']\s*(?:,[^)\n]*)?\)|\[\s*["']state["']\s*\]`)
+	opRe := regexp.MustCompile(`^(?:==|!=|<|>|\.|\[|(?:not\s+in|in|is)\b)`)
+	nameRe := regexp.MustCompile(`^(==|!=)\s*(?:"([a-z-]+)"|'([a-z-]+)')\s*(?:[:)\]},]|$|(?:and|or|if|else)\b)`)
+	listRe := regexp.MustCompile(`^(?:not\s+)?in\s+(?:ENDED|LIVE)\b`)
+	turnedRe := regexp.MustCompile(`(?:==|!=|<|>|\b(?:in|is|not))\s*(?:\([^()]*\)|[\w.\[\]]+)?$`)
 	known := slices.Concat(endedStates, liveStates)
-	wellEnded := 0
-	for _, m := range regexp.MustCompile(`\.get\("state"\) (==|!=) (\S+?)[:)\s]`).FindAllStringSubmatch(s, -1) {
-		got := strings.Trim(m[2], `"'`)
-		if !slices.Contains(known, got) {
-			t.Errorf("agenttest.py: compares a turn's state with %s, the record's states are %v", m[2], known)
-		}
-		if m[1] == "!=" {
-			wellEnded++
-			if got != store.TurnCompleted {
-				t.Errorf("agenttest.py: takes %s as a turn that ended well, the record says %q", m[2], store.TurnCompleted)
+	checks, wellEnded := 0, 0
+	for n, line := range strings.Split(s, "\n") {
+		for _, at := range readRe.FindAllStringIndex(line, -1) {
+			before, after := line[:at[0]], strings.TrimSpace(line[at[1]:])
+			if turnedRe.MatchString(before) {
+				t.Errorf("agenttest.py:%d: cannot read the state check %s", n+1, strings.TrimSpace(line))
+				continue
+			}
+			if !opRe.MatchString(after) {
+				continue // the state is passed on or printed, not checked
+			}
+			checks++
+			if listRe.MatchString(after) {
+				continue
+			}
+			m := nameRe.FindStringSubmatch(after)
+			if m == nil {
+				t.Errorf("agenttest.py:%d: cannot read the state check %s", n+1, strings.TrimSpace(line))
+				continue
+			}
+			got := m[2] + m[3]
+			if !slices.Contains(known, got) {
+				t.Errorf("agenttest.py:%d: compares a turn's state with %q, the record's states are %v", n+1, got, known)
+			}
+			if m[1] == "!=" {
+				wellEnded++
+				if got != store.TurnCompleted {
+					t.Errorf("agenttest.py:%d: takes %q as a turn that ended well, the record says %q", n+1, got, store.TurnCompleted)
+				}
 			}
 		}
+	}
+	if checks == 0 {
+		t.Error("agenttest.py: no check of a turn's state found")
 	}
 	if wellEnded == 0 {
 		t.Error("agenttest.py: no check of a turn that ended well found")
